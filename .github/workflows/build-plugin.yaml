@@ -1,0 +1,111 @@
+name: Build Plugin
+
+on:
+  push:
+    tags:
+      - '[0-9]*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '0.0.1'
+        required: true
+        default: '0.0.1'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+          else
+            VERSION="${GITHUB_REF#refs/tags/}"
+          fi
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+          echo "Building version: $VERSION"
+
+      - name: Download helm icon
+        run: wget -O icon.png "https://raw.githubusercontent.com/ich777/docker-templates/master/ich777/images/helm.png" || echo '{}' > icon.png
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Vue plugin
+        working-directory: page
+        env:
+          PLUGIN_VERSION: ${{ steps.version.outputs.VERSION }}
+        run: npm install && npm run build
+
+      - name: Create package structure
+        run: |
+          VERSION=${{ steps.version.outputs.VERSION }}
+          PKG_NAME="helm-${VERSION}-1+mos-plugin"
+          PKG_DIR="${PKG_NAME}_all"
+
+          mkdir -p ${PKG_DIR}/var/www/mos-plugins/helm
+          mkdir -p ${PKG_DIR}/usr/bin/plugins
+          mkdir -p ${PKG_DIR}/DEBIAN
+
+          # Copy over main query script and make it executable
+          cp helm ${PKG_DIR}/usr/bin/plugins/helm
+          chmod +x ${PKG_DIR}/usr/bin/plugins/helm
+
+          # Copy built page (from page/dist/helm/*)
+          cp -R page/dist/helm/* ${PKG_DIR}/var/www/mos-plugins/helm/
+
+          # Copy icon
+          if [ -f icon.png ]; then
+            cp icon.png ${PKG_DIR}/var/www/mos-plugins/helm/
+          fi
+
+          cat > ${PKG_DIR}/DEBIAN/control << EOF
+          Package: mos-helm-plugin
+          Version: ${VERSION}-1+mos-plugin
+          Architecture: all
+          Maintainer: admin@mos-official.net
+          Description: Helm Plugin for MOS
+          EOF
+
+          cat > ${PKG_DIR}/DEBIAN/postinst << 'EOF'
+          #!/bin/bash
+          exit 0
+          EOF
+          chmod +x ${PKG_DIR}/DEBIAN/postinst
+
+          cat > ${PKG_DIR}/DEBIAN/postrm << 'EOF'
+          #!/bin/bash
+          exit 0
+          EOF
+          chmod +x ${PKG_DIR}/DEBIAN/postrm
+
+      - name: Build .deb package
+        run: |
+          VERSION=${{ steps.version.outputs.VERSION }}
+          PKG_NAME="helm-${VERSION}-1+mos-plugin"
+          PKG_DIR="${PKG_NAME}_all"
+          DEB_FILE="${PKG_NAME}_all.deb"
+
+          dpkg-deb --build ${PKG_DIR}
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: ${{ steps.version.outputs.VERSION }}
+          name: MOS Helm Plugin ${{ steps.version.outputs.VERSION }}
+          body: |
+            Helm Plugin ${{ steps.version.outputs.VERSION }}
+
+          files: |
+            helm-${{ steps.version.outputs.VERSION }}-1+mos-plugin_all.deb
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
