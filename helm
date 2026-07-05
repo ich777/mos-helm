@@ -1,0 +1,166 @@
+#!/bin/bash
+
+# Import MOS functions
+. /usr/local/lib/functions/mos-common
+
+# Set HEADER if GitHub Token was specified
+GH_TOKEN=$(jq -r '.github // empty' /boot/config/system/tokens.json 2>/dev/null)
+if [ ! -z "$GH_TOKEN" ] ; then
+  TOKEN="$(decrypt_password "$GH_TOKEN" "tokens")"
+  HEADER=(--header "Authorization: Bearer $TOKEN")
+else
+  HEADER=()
+fi
+
+# Set Variables
+PLG_DIR="/boot/optional/plugins/helm"
+BIN_FILE="$PLG_DIR/bin/helm"
+TARGET_BIN="/usr/bin/helm"
+
+# k3s kubeconfig, exposed at the default location for helm/kubectl
+KUBE_CONFIG_SRC="/etc/rancher/k3s/k3s.yaml"
+KUBE_CONFIG_LINK="/root/.kube/config"
+
+deploy_binary() {
+  [ -f "$BIN_FILE" ] || return 1
+
+  cp -f "$BIN_FILE" "$TARGET_BIN"
+  chmod +x "$TARGET_BIN"
+}
+
+link_config() {
+  mkdir -p "$(dirname "$KUBE_CONFIG_LINK")"
+
+  if [ "$(readlink "$KUBE_CONFIG_LINK" 2>/dev/null)" != "$KUBE_CONFIG_SRC" ]; then
+    ln -sf "$KUBE_CONFIG_SRC" "$KUBE_CONFIG_LINK"
+  fi
+}
+
+get_latest_version() {
+  local TAGS
+  local VERSION
+
+  TAGS=$(curl -s "${HEADER[@]}" "https://api.github.com/repos/helm/helm/releases/latest" 2>/dev/null)
+  VERSION=$(echo "$TAGS" | jq -r '.tag_name // empty' 2>/dev/null)
+
+  if [ -z "$VERSION" ]; then
+    VERSION=$(echo "$TAGS" | jq -r '.name // empty' 2>/dev/null)
+  fi
+
+  if [ -z "$VERSION" ]; then
+    echo "v0"
+  else
+    echo "$VERSION"
+  fi
+}
+
+get_installed_version() {
+  [ -x "$TARGET_BIN" ] || return 0
+  "$TARGET_BIN" version --short 2>/dev/null | grep -oP 'v\d+\.\d+\.\d+' | head -n1
+}
+
+download_binary() {
+  local VERSION="$1"
+
+  if [ -z "$VERSION" ] || [ "$VERSION" = "v0" ]; then
+    echo "No valid version to download"
+    return 1
+  fi
+
+  mkdir -p "$PLG_DIR/bin"
+
+  local ARCHITECTURE
+  local HELM_ARCH
+  ARCHITECTURE=$(get_arch)
+  if [ "$ARCHITECTURE" = "arm64" ]; then
+    HELM_ARCH="arm64"
+  else
+    HELM_ARCH="amd64"
+  fi
+
+  local URL="https://get.helm.sh/helm-${VERSION}-linux-${HELM_ARCH}.tar.gz"
+  local TMP_DIR
+  TMP_DIR=$(mktemp -d)
+
+  echo "Downloading helm"
+  echo "Architecture: $HELM_ARCH"
+
+  if ! wget -q "$URL" -O "$TMP_DIR/helm.tar.gz"; then
+    rm -rf "$TMP_DIR"
+    echo "Failed to download"
+    return 1
+  fi
+
+  if [ ! -s "$TMP_DIR/helm.tar.gz" ] || ! tar -xzf "$TMP_DIR/helm.tar.gz" -C "$TMP_DIR" 2>/dev/null; then
+    rm -rf "$TMP_DIR"
+    echo "Downloaded file is empty or invalid"
+    return 1
+  fi
+
+  # Binary sits in a subdir
+  local HELM_BIN
+  HELM_BIN=$(find "$TMP_DIR" -type f -name helm | head -n1)
+  if [ -z "$HELM_BIN" ]; then
+    rm -rf "$TMP_DIR"
+    echo "helm binary not found in archive"
+    return 1
+  fi
+
+  cp -f "$HELM_BIN" "$BIN_FILE"
+  chmod +x "$BIN_FILE"
+  deploy_binary
+
+  jq ".version = \"$VERSION\"" "$PLG_DIR/settings.json" > "$PLG_DIR/settings.json.tmp"
+  mv "$PLG_DIR/settings.json.tmp" "$PLG_DIR/settings.json"
+
+  rm -rf "$TMP_DIR"
+  echo "Installed $VERSION"
+}
+
+case "$1" in
+  check_version)
+    CURRENT_VERSION=$(jq -r '.version // empty' "$PLG_DIR/settings.json" 2>/dev/null)
+    if [ -z "$CURRENT_VERSION" ]; then
+      CURRENT_VERSION="not installed"
+    fi
+
+    LATEST_VERSION=$(get_latest_version)
+
+    if [ "$CURRENT_VERSION" = "not installed" ] || [ "$CURRENT_VERSION" != "$LATEST_VERSION" ]; then
+      echo "{\"current\":\"$CURRENT_VERSION\",\"latest\":\"$LATEST_VERSION\",\"update_available\":true}"
+    else
+      echo "{\"current\":\"$CURRENT_VERSION\",\"latest\":\"$LATEST_VERSION\",\"update_available\":false}"
+    fi
+  ;;
+
+  install_binary)
+    VERSION=$(get_latest_version)
+    download_binary "$VERSION" || exit 1
+    link_config
+  ;;
+
+  auto_update)
+    # Only download when installed version differs from latest
+    INSTALLED=$(get_installed_version)
+    LATEST=$(get_latest_version)
+
+    if [ -n "$LATEST" ] && [ "$LATEST" != "v0" ] && [ "$INSTALLED" != "$LATEST" ]; then
+      echo "Updating helm: $INSTALLED -> $LATEST"
+      download_binary "$LATEST" || exit 1
+    else
+      echo "helm is up to date ($INSTALLED)"
+    fi
+  ;;
+
+  installed_version)
+    get_installed_version
+  ;;
+
+  deploy_binary)
+    deploy_binary
+  ;;
+
+  link_config)
+    link_config
+  ;;
+esac

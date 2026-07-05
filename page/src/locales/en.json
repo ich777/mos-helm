@@ -1,0 +1,17 @@
+{
+  "plugin_helm": {
+    "title": "Helm",
+    "description": "Manage Helm - the package manager for Kubernetes",
+    "status": "Status",
+    "version": "Version:",
+    "latest_version": "Latest Version:",
+    "not_installed": "not installed",
+    "install": "Install",
+    "check_updates": "Check for Updates",
+    "update": "Update",
+    "settings": "Settings",
+    "auto_update": "Check for updates on boot",
+    "save_settings": "Save Settings",
+    "kubeconfig_hint": "Helm uses the kubeconfig of the Kubernetes (k3s) plugin. Make sure the Kubernetes plugin is installed and running."
+  }
+}

@@ -1,0 +1,25 @@
+#!/bin/bash
+
+PLG_DIR="/boot/optional/plugins/helm"
+SETTINGS_FILE="$PLG_DIR/settings.json"
+
+install() {
+  /usr/bin/plugins/helm install_binary
+}
+
+uninstall() {
+  # Remove deployed binary
+  rm -f /usr/bin/helm
+}
+
+mos_start() {
+  /usr/bin/plugins/helm deploy_binary
+
+  # Link kubeconfig (safety net; kubernetes plugin also links it)
+  /usr/bin/plugins/helm link_config
+
+  AUTO_UPDATE=$(jq -r '.auto_update // false' "$SETTINGS_FILE" 2>/dev/null)
+  if [ "$AUTO_UPDATE" == "true" ]; then
+    /usr/bin/plugins/helm auto_update
+  fi
+}
